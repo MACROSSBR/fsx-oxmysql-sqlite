@@ -17,13 +17,14 @@ FSX (`fsx-core`) runs an embedded Rust/SQLite backend instead of MySQL/MariaDB. 
 5. **Schema-driven `TINYINT(1)` ↔ boolean coercion** (`bool-columns.json` + runtime DDL detection).
 6. **`INSERT ... ON DUPLICATE KEY UPDATE col = VALUES(col)`** → `ON CONFLICT(<pk_or_unique>) DO UPDATE SET col = excluded.col` via live `PRAGMA table_info` / `PRAGMA index_list` introspection.
 7. **Auto-generated `AFTER UPDATE` triggers** for `ON UPDATE CURRENT_TIMESTAMP`.
-8. **Function translation & UDFs:** `NOW()`, `CURDATE()`, `UNIX_TIMESTAMP()` / `UNIX_TIMESTAMP(expr)`, `GREATEST()`, `LEAST()`, `IF()`, `RAND()`, `CHAR_LENGTH()`, `TIMESTAMPDIFF()`, `DATE_ADD()`, `DATE_SUB()`, and UDF `FIELD()`.
+8. **Function translation & UDFs:** `NOW()`, `CURDATE()`, `UNIX_TIMESTAMP()` / `UNIX_TIMESTAMP(expr)`, `GREATEST()`, `LEAST()`, `IF()`, `RAND()`, `CHAR_LENGTH()`, `TIMESTAMPDIFF()`, `DATE_ADD()`, `DATE_SUB()`, inline `expr +/- INTERVAL n UNIT` (including `?` params), and UDF `FIELD()`.
 9. **Native SQLite `JSON1` support** for `JSON_EXTRACT`.
-10. **Idempotent `ALTER TABLE ADD COLUMN [IF NOT EXISTS] ... AFTER <col>`** and safe `MODIFY/CHANGE COLUMN` skip.
+10. **Idempotent `ALTER TABLE ADD COLUMN [IF NOT EXISTS] ... AFTER <col>`**, safe `MODIFY/CHANGE COLUMN` skip, and idempotent `applySchemaSql` (safe across server restarts on existing SQLite DBs).
 11. **Full parameter binder:** positional `?`, named `@name` / `:name`, and `IN (?)` array expansion (including empty arrays).
 12. **Atomic transactions** via `BEGIN IMMEDIATE` + nested `SAVEPOINT`.
 13. **`INSERT IGNORE` / `UPDATE IGNORE`** → `INSERT OR IGNORE` / `UPDATE OR IGNORE`.
 14. **Unnamed MySQL `KEY(col)` / `INDEX(col)`** → `CREATE INDEX IF NOT EXISTS`.
+15. **MySQL introspection:** `SHOW COLUMNS FROM ... [LIKE ...]`, `SHOW TABLES [LIKE ...]`, and `SHOW CREATE TABLE ...` rewritten to `pragma_table_info` / `sqlite_master`.
 
 ## Installation (`server.cfg`)
 Copy this folder to `resources/oxmysql/` and add to `server.cfg` before dependent resources:
@@ -37,7 +38,10 @@ set fsx_bs19_slow_query_ms "250"
 ensure oxmysql
 ```
 
-> **Note:** Check that your FXServer artifact bundles Node >= 22.13 for unflagged `node:sqlite`.
+> **Note (Verified Live on FXServer Node `22.23.4`):**
+> - FXServer bundles `node:sqlite` natively in `libnode22.dll` (emits Node 22's standard `ExperimentalWarning: SQLite is an experimental feature`).
+> - FXServer's `c-scripting-node` enforces Node 22's `--permission` model backed by CitizenFX's resource VFS. Paths **outside** `resources/oxmysql/` (e.g. `server-data/data/`) are denied with `ERR_ACCESS_DENIED` (`--allow-fs-read` / `--allow-fs-write`). Keep `bs19.sqlite3`, `bs19-sqlite-schema.sql`, and `bool-columns.json` inside `resources/oxmysql/data/` using relative resource-scoped ConVars; static `.sql`/`.json` files are loaded via FiveM's native `LoadResourceFile`.
+> - FXServer's Node 22 loader resolves relative `require('./...')` against the **resource root** instead of `server/`; `server/index.js` and `server/binder.js` handle this via a `requireLocal` fallback.
 
 ## Running Tests
 ```bash

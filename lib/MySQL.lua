@@ -56,11 +56,14 @@ MySQL.Sync = {
     transaction  = MySQL.transaction.await,
 }
 
-function MySQL.ready(cb)
-    if type(cb) == 'function' then
-        CreateThread(cb)
-    end
-end
-MySQL.ready.await = function()
-    return true
-end
+MySQL.ready = setmetatable({
+    await = function()
+        return true
+    end,
+}, {
+    __call = function(_, cb)
+        if type(cb) == 'function' then
+            CreateThread(cb)
+        end
+    end,
+})

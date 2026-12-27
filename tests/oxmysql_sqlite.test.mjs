@@ -250,3 +250,51 @@ test('UNIX_TIMESTAMP(expr) handles both 0-arg and 1-arg forms', () => {
     assert.equal(row.fixed_ts, 1767225600);
     db.close();
 });
+
+test('applySchemaSql is idempotent across restarts with ALTER TABLE and triggers', () => {
+    const db = makeDb();
+    const schema = `
+        CREATE TABLE IF NOT EXISTS \`veh\` (
+            \`id\` INTEGER PRIMARY KEY AUTOINCREMENT,
+            \`plate\` TEXT NOT NULL,
+            \`updated_at\` TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TRIGGER IF NOT EXISTS \`trg_veh_upd\` AFTER UPDATE ON \`veh\`
+        FOR EACH ROW BEGIN
+            UPDATE \`veh\` SET \`updated_at\` = datetime('now') WHERE \`id\` = NEW.\`id\`;
+        END;
+        ALTER TABLE \`veh\` ADD COLUMN \`tyres_burst\` INTEGER NOT NULL DEFAULT 0;
+    `;
+    db.applySchemaSql(schema);
+    // Second application simulates server restart against existing DB
+    db.applySchemaSql(schema);
+    assert.equal(db.schemaMeta.hasColumn('veh', 'tyres_burst'), true);
+    db.close();
+});
+
+test('Inline INTERVAL ? DAY and SHOW COLUMNS / TABLES / CREATE TABLE translate cleanly', () => {
+    const db = makeDb();
+    db.query_async(`
+        CREATE TABLE IF NOT EXISTS \`guard_log\` (
+            \`id\` INTEGER PRIMARY KEY AUTOINCREMENT,
+            \`created_at\` TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+    db.update_async("INSERT INTO `guard_log` (`created_at`) VALUES ('2020-01-01 00:00:00'), (datetime('now'))");
+    const deleted = db.update_async('DELETE FROM `guard_log` WHERE `created_at` < (NOW() - INTERVAL ? DAY)', [7]);
+    assert.equal(deleted, 1);
+
+    const hasCol = db.single_async("SHOW COLUMNS FROM `guard_log` LIKE 'created_at'");
+    assert.equal(hasCol.Field, 'created_at');
+    const missingCol = db.single_async("SHOW COLUMNS FROM `guard_log` LIKE 'nope'");
+    assert.equal(missingCol, null);
+
+    const tbls = db.query_async("SHOW TABLES LIKE 'guard_%'");
+    assert.equal(tbls.length, 1);
+    assert.equal(tbls[0].name, 'guard_log');
+
+    const ddl = db.single_async('SHOW CREATE TABLE `guard_log`');
+    assert.equal(ddl.Table, 'guard_log');
+    assert.match(ddl['Create Table'], /CREATE TABLE/i);
+    db.close();
+});

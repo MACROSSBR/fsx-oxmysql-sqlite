@@ -8,7 +8,18 @@
 //   - Safe BigInt handling
 //   - Schema-driven 0/1 -> false/true coercion on returned rows
 
-const { tokenizeSqlLiterals } = require('./translator');
+const path = require('node:path');
+function requireTranslator() {
+    try {
+        return require('./translator');
+    } catch (err) {
+        if (typeof GetResourcePath === 'function' && typeof GetCurrentResourceName === 'function') {
+            return require(path.join(GetResourcePath(GetCurrentResourceName()), 'server', 'translator.js'));
+        }
+        throw err;
+    }
+}
+const { tokenizeSqlLiterals } = requireTranslator();
 
 function toSqliteValue(val) {
     if (val === undefined || val === null) return null;

@@ -44,7 +44,15 @@ class NodeSqliteEngine {
         this.txDepth = 0;
 
         if (dbPath && dbPath !== ':memory:') {
-            fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+            try {
+                const parentDir = path.dirname(path.resolve(dbPath));
+                if (!fs.existsSync(parentDir)) {
+                    fs.mkdirSync(parentDir, { recursive: true });
+                }
+            } catch {
+                // FXServer's Node 22 permission model restricts fs.existsSync / fs.mkdirSync
+                // outside the resource VFS device; the caller ensures parentDir exists.
+            }
         }
 
         this.db = new sqlite.DatabaseSync(dbPath);

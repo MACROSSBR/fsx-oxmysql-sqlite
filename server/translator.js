@@ -182,6 +182,12 @@ function rewriteFunctions(sql) {
             const b = /^NOW\s*\(\s*\)$/i.test(base.trim()) ? "'now'" : base.trim();
             return `datetime(${b}, '-' || (${n.trim()}) || ' ${u}s')`;
         })
+        // Inline date arithmetic: (NOW()|expr) +/- INTERVAL n UNIT -> datetime(expr, '+/-' || (n) || ' units')
+        .replace(/(\bNOW\s*\(\s*\)|`?[a-zA-Z0-9_]+`?(?:\.`?[a-zA-Z0-9_]+`?)?|'(?:''|[^'])*')\s*([+-])\s*INTERVAL\s+(\?|\d+|[a-zA-Z0-9_.`]+)\s+(SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)\b/gi, (_, base, op, n, unit) => {
+            const u = unit.toLowerCase();
+            const b = /^NOW\s*\(\s*\)$/i.test(base.trim()) ? "'now'" : base.trim();
+            return `datetime(${b}, '${op}' || (${n.trim()}) || ' ${u}s')`;
+        })
         // UNIX_TIMESTAMP(expr) (1 arg) -> CAST(strftime('%s', expr) AS INTEGER)
         .replace(/\bUNIX_TIMESTAMP\s*\(\s*([^)]+?)\s*\)/gi, (_, expr) => {
             const e = /^NOW\s*\(\s*\)$/i.test(expr.trim()) ? "'now'" : expr.trim();
@@ -588,6 +594,43 @@ function translateSql(rawSql, schemaMeta) {
 
     // DML/Query: strip trailing semicolons cleanly (keep single stmt for prepare)
     sql = sql.replace(/;+\s*$/, '');
+
+    // MySQL introspection: SHOW COLUMNS FROM <table> [LIKE '<pattern>']
+    const showCols = sql.match(/^SHOW\s+(?:FULL\s+)?COLUMNS\s+FROM\s+`?([a-zA-Z0-9_]+)`?(?:\s+LIKE\s+'((?:''|[^'])*)')?$/i);
+    if (showCols) {
+        const tbl = showCols[1];
+        const likeClause = showCols[2] !== undefined ? ` WHERE name LIKE '${showCols[2]}'` : '';
+        return {
+            statements: [`SELECT name AS Field, type AS Type, "notnull" AS "Null", dflt_value AS "Default" FROM pragma_table_info('${tbl}')${likeClause}`],
+            tableName: tbl,
+            isDdl: false,
+            skipped: false,
+        };
+    }
+
+    // MySQL introspection: SHOW TABLES [LIKE '<pattern>']
+    const showTbls = sql.match(/^SHOW\s+TABLES(?:\s+LIKE\s+'((?:''|[^'])*)')?$/i);
+    if (showTbls) {
+        const likeClause = showTbls[1] !== undefined ? ` AND name LIKE '${showTbls[1]}'` : '';
+        return {
+            statements: [`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'${likeClause}`],
+            tableName: null,
+            isDdl: false,
+            skipped: false,
+        };
+    }
+
+    // MySQL introspection: SHOW CREATE TABLE <table>
+    const showCreate = sql.match(/^SHOW\s+CREATE\s+TABLE\s+`?([a-zA-Z0-9_]+)`?$/i);
+    if (showCreate) {
+        const tbl = showCreate[1];
+        return {
+            statements: [`SELECT name AS "Table", sql AS "Create Table" FROM sqlite_master WHERE type = 'table' AND name = '${tbl}'`],
+            tableName: tbl,
+            isDdl: false,
+            skipped: false,
+        };
+    }
 
     // Rewrite INSERT IGNORE / ON DUPLICATE KEY UPDATE
     if (/^\s*INSERT\b/i.test(sql)) {
