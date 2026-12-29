@@ -298,3 +298,76 @@ test('Inline INTERVAL ? DAY and SHOW COLUMNS / TABLES / CREATE TABLE translate c
     assert.match(ddl['Create Table'], /CREATE TABLE/i);
     db.close();
 });
+
+test('Sparse 1-indexed Lua nil parameter maps preserve NULL holes without shifting columns', () => {
+    const db = makeDb();
+    db.query_async(`
+        CREATE TABLE IF NOT EXISTS \`pieces\` (
+            \`id\` INTEGER PRIMARY KEY AUTOINCREMENT,
+            \`piece\` TEXT NOT NULL,
+            \`faction_id\` TEXT NULL,
+            \`owner_char\` INTEGER NULL CHECK (\`owner_char\` >= 0),
+            \`x\` REAL NOT NULL,
+            \`y\` REAL NOT NULL,
+            \`z\` REAL NOT NULL,
+            \`code\` TEXT NULL,
+            \`data\` TEXT NULL
+        )
+    `);
+
+    // Middle nil hole (faction_id = nil) must NOT shift negative x into owner_char CHECK >= 0
+    const id = db.insert_async(
+        'INSERT INTO `pieces` (`piece`, `faction_id`, `owner_char`, `x`, `y`, `z`) VALUES (?, ?, ?, ?, ?, ?)',
+        { '1': 'wall', '3': 1, '4': -1450.5, '5': -1320.2, '6': 4.1 }
+    );
+    const inserted = db.single_async('SELECT * FROM `pieces` WHERE `id` = ?', [id]);
+    assert.equal(inserted.piece, 'wall');
+    assert.strictEqual(inserted.faction_id, null);
+    assert.equal(inserted.owner_char, 1);
+    assert.equal(inserted.x, -1450.5);
+    assert.equal(inserted.y, -1320.2);
+    assert.equal(inserted.z, 4.1);
+
+    // Multiple nil holes (code = nil, faction_id = nil)
+    db.update_async(
+        'UPDATE `pieces` SET `piece` = ?, `owner_char` = ?, `code` = ?, `data` = ?, `faction_id` = ? WHERE `id` = ?',
+        { '1': 'door', '2': 2, '4': '{"tier":1}', '6': id }
+    );
+    const updated = db.single_async('SELECT * FROM `pieces` WHERE `id` = ?', [id]);
+    assert.equal(updated.piece, 'door');
+    assert.equal(updated.owner_char, 2);
+    assert.strictEqual(updated.code, null);
+    assert.equal(updated.data, '{"tier":1}');
+    assert.strictEqual(updated.faction_id, null);
+
+    // Leading and trailing nil holes
+    const leadId = db.insert_async(
+        'INSERT INTO `pieces` (`piece`, `faction_id`, `owner_char`, `x`, `y`, `z`, `code`, `data`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        { '1': 'box', '3': 7, '4': 1.0, '5': 2.0, '6': 3.0 }
+    );
+    const leadRow = db.single_async('SELECT * FROM `pieces` WHERE `id` = ?', [leadId]);
+    assert.strictEqual(leadRow.faction_id, null);
+    assert.equal(leadRow.owner_char, 7);
+    assert.strictEqual(leadRow.code, null);
+    assert.strictEqual(leadRow.data, null);
+
+    // Leading nil via bindParams helper directly
+    db.query_async('CREATE TABLE IF NOT EXISTS `lead_t` (`a` TEXT NULL, `b` TEXT NULL, `c` TEXT NULL)');
+    db.insert_async('INSERT INTO `lead_t` (`a`, `b`, `c`) VALUES (?, ?, ?)', { '2': 'val2', '3': 'val3' });
+    const lr = db.single_async('SELECT * FROM `lead_t` LIMIT 1');
+    assert.strictEqual(lr.a, null);
+    assert.equal(lr.b, 'val2');
+    assert.equal(lr.c, 'val3');
+
+    // bs_inventory_items durability = nil must NOT shift JSON metadata into durability
+    db.query_async('CREATE TABLE IF NOT EXISTS `inv_t` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `item` TEXT, `durability` REAL NULL, `metadata` TEXT NULL)');
+    const invRowId = db.insert_async(
+        'INSERT INTO `inv_t` (`item`, `durability`, `metadata`) VALUES (?, ?, ?)',
+        { '1': 'pump_shotgun', '3': '{"serial":"TEST"}' }
+    );
+    const invRow = db.single_async('SELECT * FROM `inv_t` WHERE `id` = ?', [invRowId]);
+    assert.strictEqual(invRow.durability, null);
+    assert.equal(invRow.metadata, '{"serial":"TEST"}');
+
+    db.close();
+});
