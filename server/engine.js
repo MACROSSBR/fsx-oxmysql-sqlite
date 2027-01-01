@@ -85,6 +85,40 @@ class NodeSqliteEngine {
         safe('CURDATE', { deterministic: false }, () => {
             return new Date().toISOString().slice(0, 10);
         });
+        safe('UTC_TIMESTAMP', { deterministic: false }, () => {
+            return new Date().toISOString().slice(0, 19).replace('T', ' ');
+        });
+        safe('DATABASE', { deterministic: true }, () => 'main');
+        safe('JSON_UNQUOTE', { deterministic: true }, (val) => {
+            if (val === null || val === undefined) return null;
+            const s = String(val);
+            if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
+                try {
+                    const parsed = JSON.parse(s);
+                    return parsed === null ? null : String(parsed);
+                } catch {
+                    return s.slice(1, -1);
+                }
+            }
+            return s;
+        });
+        safe('CONCAT', { deterministic: true, varargs: true }, (...args) => {
+            if (args.some(a => a === null || a === undefined)) return null;
+            return args.map(a => String(a)).join('');
+        });
+        safe('LEFT', { deterministic: true }, (str, n) => {
+            if (str === null || str === undefined) return null;
+            const len = Math.max(0, Math.floor(Number(n) || 0));
+            return String(str).slice(0, len);
+        });
+        safe('REGEXP', { deterministic: true }, (pattern, value) => {
+            if (pattern === null || pattern === undefined || value === null || value === undefined) return 0;
+            try {
+                return new RegExp(String(pattern), 'i').test(String(value)) ? 1 : 0;
+            } catch {
+                return 0;
+            }
+        });
         safe('UNIX_TIMESTAMP', { deterministic: false, varargs: true }, (...args) => {
             if (args.length === 0 || args[0] == null) {
                 return Math.floor(Date.now() / 1000);

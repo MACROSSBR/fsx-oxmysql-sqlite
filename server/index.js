@@ -223,16 +223,18 @@ function createOxmysqlSqlite(dbPath, options = {}) {
         for (const stmt of statements) {
             const stripped = stmt.replace(/^(?:--[^\n]*\n|\/\*[\s\S]*?\*\/|\s)+/g, '').trim();
             if (!stripped) continue;
-            if (/^ALTER\s+TABLE\b/i.test(stripped)) {
-                const translated = translateSql(stripped, schemaMeta);
-                if (translated.skipped || translated.statements.length === 0) continue;
-                for (const s of translated.statements) engine.exec(s);
-                if (translated.tableName) schemaMeta.refreshTable(translated.tableName);
+            if (/^CREATE\s+TRIGGER\b/i.test(stripped) && /\bBEGIN\b/i.test(stripped)) {
+                engine.exec(stripped);
                 continue;
             }
-            engine.exec(stmt);
-            const createTbl = stripped.match(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?/i);
-            if (createTbl) schemaMeta.refreshTable(createTbl[1]);
+            const translated = translateSql(stripped, schemaMeta);
+            if (translated.skipped || translated.statements.length === 0) continue;
+            for (const s of translated.statements) {
+                if (s && s.trim()) engine.exec(s);
+            }
+            if (translated.tableName && translated.isDdl) {
+                schemaMeta.refreshTable(translated.tableName);
+            }
         }
         engine.invalidateCache();
         schemaMeta.refresh();

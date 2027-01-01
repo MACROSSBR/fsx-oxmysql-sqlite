@@ -48,10 +48,20 @@ function normalizeParams(params) {
     if (typeof params === 'object') {
         const keys = Object.keys(params);
         if (keys.length === 0) return { isNamed: false, values: [] };
-        // Check if object is a 1-indexed numeric map from Lua table
+        // Check if object is a 1-indexed numeric map from Lua table (preserve sparse nil holes as null)
         const allNumeric = keys.every(k => /^\d+$/.test(k));
         if (allNumeric) {
-            const nums = keys.map(Number).sort((a, b) => a - b);
+            const nums = keys.map(Number);
+            const start = nums.includes(0) ? 0 : 1;
+            const maxIdx = Math.max(...nums);
+            if (maxIdx - start <= 4096) {
+                const arr = [];
+                for (let i = start; i <= maxIdx; i++) {
+                    arr.push(Object.prototype.hasOwnProperty.call(params, String(i)) ? params[String(i)] : null);
+                }
+                return { isNamed: false, values: arr };
+            }
+            nums.sort((a, b) => a - b);
             const arr = [];
             for (const n of nums) arr.push(params[String(n)]);
             return { isNamed: false, values: arr };

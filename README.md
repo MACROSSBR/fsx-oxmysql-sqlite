@@ -9,8 +9,8 @@ FSX (`fsx-core`) runs an embedded Rust/SQLite backend instead of MySQL/MariaDB. 
 
 `fsx-oxmysql-sqlite` lets those resources run **100% on SQLite** with **zero external DB server**.
 
-## Features (14 MySQL/MariaDB → SQLite Compatibility Rules)
-1. **Drop-in `provide 'oxmysql'`** (`fxmanifest.lua` targets `node_version '22'`, `server_only 'yes'`).
+## Features (15 MySQL/MariaDB → SQLite Compatibility Rules)
+1. **Drop-in `provide 'oxmysql'`** (`fxmanifest.lua` targets `node_version '22'`; omits `server_only 'yes'` like `overextended/oxmysql` so client-bearing dependents resolve cleanly without shipping any client code or DB files).
 2. **Full `exports.oxmysql` & `@oxmysql/lib/MySQL.lua` API** (`query`, `single`, `scalar`, `insert`, `update`, `execute`, `prepare`, `rawExecute`, `transaction`, `store`, `ready` + all `*_async`, `.await`, `MySQL.Async`, `MySQL.Sync`).
 3. **DDL cleanup:** strips `ENGINE=InnoDB`, `DEFAULT CHARSET`, `COLLATE`, `COMMENT`.
 4. **Key/Type normalization:** converts `INT/BIGINT UNSIGNED AUTO_INCREMENT` → `INTEGER PRIMARY KEY AUTOINCREMENT` / `CHECK(col >= 0)` and `ENUM(...)` → `TEXT CHECK(col IN (...))`.
@@ -20,7 +20,7 @@ FSX (`fsx-core`) runs an embedded Rust/SQLite backend instead of MySQL/MariaDB. 
 8. **Function translation & UDFs:** `NOW()`, `CURDATE()`, `UNIX_TIMESTAMP()` / `UNIX_TIMESTAMP(expr)`, `GREATEST()`, `LEAST()`, `IF()`, `RAND()`, `CHAR_LENGTH()`, `TIMESTAMPDIFF()`, `DATE_ADD()`, `DATE_SUB()`, inline `expr +/- INTERVAL n UNIT` (including `?` params), and UDF `FIELD()`.
 9. **Native SQLite `JSON1` support** for `JSON_EXTRACT`.
 10. **Idempotent `ALTER TABLE ADD COLUMN [IF NOT EXISTS] ... AFTER <col>`**, safe `MODIFY/CHANGE COLUMN` skip, and idempotent `applySchemaSql` (safe across server restarts on existing SQLite DBs).
-11. **Full parameter binder:** positional `?`, named `@name` / `:name`, and `IN (?)` array expansion (including empty arrays).
+11. **Full parameter binder:** positional `?`, named `@name` / `:name`, `IN (?)` array expansion (including empty arrays), and sparse 1-indexed Lua `nil` hole preservation (matching `overextended/oxmysql` so `{ a, nil, c }` never shifts positional columns).
 12. **Atomic transactions** via `BEGIN IMMEDIATE` + nested `SAVEPOINT`.
 13. **`INSERT IGNORE` / `UPDATE IGNORE`** → `INSERT OR IGNORE` / `UPDATE OR IGNORE`.
 14. **Unnamed MySQL `KEY(col)` / `INDEX(col)`** → `CREATE INDEX IF NOT EXISTS`.
@@ -47,6 +47,18 @@ ensure oxmysql
 ```bash
 node --test tests/*.test.mjs
 ```
+
+## Changelog — v0.3.0
+- Added `information_schema.{TABLES,COLUMNS,STATISTICS,TRIGGERS}` emulation backed by `sqlite_master` and SQLite `pragma_*` table-valued functions (unblocks `TESchema`, `VehicleDb`, and `te_bridge` introspection).
+- Added compatibility UDFs: `DATABASE()`, `JSON_UNQUOTE()`, `UTC_TIMESTAMP()`, `CONCAT()`, `LEFT()`, and `REGEXP()`.
+- Added `TIMESTAMPDIFF(YEAR, ...)`, `JSON_SET(...)` lowering, MySQL double-quoted literal normalization (`""`, `"/"`), simple `UPDATE t1 a JOIN t2 b ON ... SET ...` rewriting, and `DELETE ... ORDER BY ... LIMIT ...` rewriting.
+- Fixed `applySchemaSql` to run `translateSql` on all DDL/DML statements (not only `ALTER TABLE`), fixed `translateSql` to strip leading SQL comments before verb dispatch, added inline `PRIMARY KEY` handling alongside `AUTO_INCREMENT`, and added multi-action comma-separated `ALTER TABLE` support.
+- Expanded automated test suite to **18/18 PASS**.
+
+## Changelog — v0.2.0
+- Removed `server_only 'yes'` from `fxmanifest.lua` (matching `overextended/oxmysql`) so client-bearing resources declaring `dependency 'oxmysql'` resolve cleanly without shipping client code or DB files.
+- Fixed sparse 1-indexed Lua `nil` parameter hole preservation in `server/binder.js` (`normalizeParams`), preventing silent column shifts on queries with optional `nil` values (such as `bs_build_pieces` placement `CHECK constraint failed: owner_char`, `bs_inventory_items` durability/metadata, and `bs_guard_log`).
+- Expanded automated test suite to **15/15 PASS**.
 
 ## Related Projects
 - **[FSX Framework (`fsx-framework/fsx-core`)](https://github.com/fsx-framework/fsx-core)** — Rust-powered FiveM core

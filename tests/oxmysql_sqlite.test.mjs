@@ -298,3 +298,199 @@ test('Inline INTERVAL ? DAY and SHOW COLUMNS / TABLES / CREATE TABLE translate c
     assert.match(ddl['Create Table'], /CREATE TABLE/i);
     db.close();
 });
+
+test('v0.3.0: DATABASE(), JSON_UNQUOTE(), UTC_TIMESTAMP(), CONCAT(), LEFT(), REGEXP()', () => {
+    const db = createOxmysqlSqlite(':memory:');
+    assert.equal(db.scalar_async('SELECT DATABASE()'), 'main');
+    assert.equal(db.scalar_async(`SELECT JSON_UNQUOTE(JSON_EXTRACT('["ABC 123"]', '$[0]'))`), 'ABC 123');
+    assert.equal(db.scalar_async(`SELECT JSON_UNQUOTE('"plain"')`), 'plain');
+    assert.equal(db.scalar_async(`SELECT JSON_UNQUOTE(NULL)`), null);
+    assert.match(db.scalar_async('SELECT UTC_TIMESTAMP()'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    assert.equal(db.scalar_async(`SELECT CONCAT(1, "/", COALESCE(NULL, ""))`), '1/');
+    assert.equal(db.scalar_async(`SELECT CONCAT('a', NULL)`), null);
+    assert.equal(db.scalar_async(`SELECT LEFT('abcdef', 3)`), 'abc');
+    assert.equal(db.scalar_async(`SELECT 'foo.mp4' REGEXP '\\\\.(mp4|webm)$'`), 1);
+    assert.equal(db.scalar_async(`SELECT 'foo.png' REGEXP '\\\\.(mp4|webm)$'`), 0);
+    db.close();
+});
+
+test('v0.3.0: information_schema.{TABLES,COLUMNS,STATISTICS,TRIGGERS} & TESchema/VehicleDb workflows', () => {
+    const db = createOxmysqlSqlite(':memory:');
+    // Initially missing
+    assert.equal(
+        db.scalar_async('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', ['te_demo']),
+        0
+    );
+
+    // Create table via MySQL DDL (with leading comment + inline PRIMARY KEY + AUTO_INCREMENT)
+    db.applySchemaSql(`
+        -- Leading comment before CREATE TABLE
+        CREATE TABLE IF NOT EXISTS te_demo (
+            id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(64) NOT NULL,
+            active TINYINT(1) NOT NULL DEFAULT 1,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    assert.equal(
+        db.scalar_async('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', ['te_demo']),
+        1
+    );
+
+    // Single-table column lookup (TESchema:columns)
+    const cols = db.query_async(
+        'SELECT COLUMN_NAME AS name, DATA_TYPE AS type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+        ['te_demo']
+    );
+    const colNames = cols.map(c => c.name);
+    assert.ok(colNames.includes('id'));
+    assert.ok(colNames.includes('name'));
+    assert.ok(colNames.includes('active'));
+    assert.ok(colNames.includes('updated_at'));
+
+    // Multi-table column lookup (te_bridge server/api/vehicles.lua)
+    db.query_async(`
+        CREATE TABLE owned_vehicles (
+            plate VARCHAR(12) PRIMARY KEY,
+            owner VARCHAR(64) NOT NULL,
+            vehicle LONGTEXT
+        )
+    `);
+    const multiCols = db.query_async(
+        'SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?)',
+        ['te_demo', 'owned_vehicles']
+    );
+    assert.ok(multiCols.some(r => r.t === 'te_demo' && r.c === 'name'));
+    assert.ok(multiCols.some(r => r.t === 'owned_vehicles' && r.c === 'plate'));
+
+    // Multi-action ALTER TABLE ADD COLUMN + ENUM + DECIMAL + AFTER
+    db.applySchemaSql(`
+        ALTER TABLE te_demo
+            ADD COLUMN IF NOT EXISTS note VARCHAR(128) NULL AFTER name,
+            ADD COLUMN IF NOT EXISTS kind ENUM('a', 'b') NOT NULL DEFAULT 'a',
+            ADD COLUMN IF NOT EXISTS price DECIMAL(10,2) NOT NULL DEFAULT 0.00;
+    `);
+    assert.equal(
+        db.scalar_async('SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', ['te_demo', 'note']),
+        1
+    );
+
+    // TESchema:ensureIndex + information_schema.STATISTICS
+    db.update_async('CREATE INDEX `idx_te_demo_name` ON `te_demo` (`name`)');
+    assert.equal(
+        db.scalar_async('SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?', ['te_demo', 'idx_te_demo_name']),
+        1
+    );
+
+    // information_schema.TRIGGERS sees auto-generated updated_at trigger
+    assert.equal(
+        db.scalar_async("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME LIKE 'trg_%'"),
+        1
+    );
+
+    // VehicleDb.ensureOwnerColumn simulation
+    assert.equal(
+        db.scalar_async("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'owner'", ['owned_vehicles']),
+        1
+    );
+
+    db.close();
+});
+
+test('v0.3.0: TIMESTAMPDIFF(YEAR, dob, CURDATE()) and UPDATE ... JOIN ... SET', () => {
+    const db = createOxmysqlSqlite(':memory:');
+    db.query_async('CREATE TABLE people (id INT PRIMARY KEY, dob TEXT)');
+    db.insert_async("INSERT INTO people VALUES (1, '2000-01-01')");
+    const age = db.scalar_async('SELECT TIMESTAMPDIFF(YEAR, p.dob, CURDATE()) AS age FROM people p WHERE p.id = 1');
+    assert.ok(typeof age === 'number' && age >= 20);
+
+    db.query_async('CREATE TABLE seed (k TEXT PRIMARY KEY, adopted INT DEFAULT 0)');
+    db.query_async('CREATE TABLE items (k TEXT PRIMARY KEY)');
+    db.insert_async("INSERT INTO seed VALUES ('a', 0), ('b', 0)");
+    db.insert_async("INSERT INTO items VALUES ('a')");
+    db.update_async('UPDATE seed s JOIN items i ON i.`k` = s.`k` SET s.adopted = 1 WHERE s.adopted = 0');
+    assert.equal(db.scalar_async("SELECT adopted FROM seed WHERE k = 'a'"), 1);
+    assert.equal(db.scalar_async("SELECT adopted FROM seed WHERE k = 'b'"), 0);
+
+    // DELETE ... WHERE ... ORDER BY ... LIMIT ...
+    db.query_async('CREATE TABLE drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, created_at TEXT)');
+    db.insert_async("INSERT INTO drafts (owner, created_at) VALUES ('p1', '2026-01-01'), ('p1', '2026-01-02'), ('p2', '2026-01-01')");
+    assert.equal(db.update_async("DELETE FROM drafts WHERE owner = ? ORDER BY created_at ASC LIMIT 1", ['p1']), 1);
+    assert.equal(db.scalar_async("SELECT COUNT(*) FROM drafts WHERE owner = 'p1'"), 1);
+    assert.equal(db.scalar_async("SELECT created_at FROM drafts WHERE owner = 'p1'"), '2026-01-02');
+    db.close();
+});
+
+test('Sparse 1-indexed Lua nil parameter maps preserve NULL holes without shifting columns', () => {
+    const db = makeDb();
+    db.query_async(`
+        CREATE TABLE IF NOT EXISTS \`pieces\` (
+            \`id\` INTEGER PRIMARY KEY AUTOINCREMENT,
+            \`piece\` TEXT NOT NULL,
+            \`faction_id\` TEXT NULL,
+            \`owner_char\` INTEGER NULL CHECK (\`owner_char\` >= 0),
+            \`x\` REAL NOT NULL,
+            \`y\` REAL NOT NULL,
+            \`z\` REAL NOT NULL,
+            \`code\` TEXT NULL,
+            \`data\` TEXT NULL
+        )
+    `);
+
+    // Middle nil hole (faction_id = nil) must NOT shift negative x into owner_char CHECK >= 0
+    const id = db.insert_async(
+        'INSERT INTO `pieces` (`piece`, `faction_id`, `owner_char`, `x`, `y`, `z`) VALUES (?, ?, ?, ?, ?, ?)',
+        { '1': 'wall', '3': 1, '4': -1450.5, '5': -1320.2, '6': 4.1 }
+    );
+    const inserted = db.single_async('SELECT * FROM `pieces` WHERE `id` = ?', [id]);
+    assert.equal(inserted.piece, 'wall');
+    assert.strictEqual(inserted.faction_id, null);
+    assert.equal(inserted.owner_char, 1);
+    assert.equal(inserted.x, -1450.5);
+    assert.equal(inserted.y, -1320.2);
+    assert.equal(inserted.z, 4.1);
+
+    // Multiple nil holes (code = nil, faction_id = nil)
+    db.update_async(
+        'UPDATE `pieces` SET `piece` = ?, `owner_char` = ?, `code` = ?, `data` = ?, `faction_id` = ? WHERE `id` = ?',
+        { '1': 'door', '2': 2, '4': '{"tier":1}', '6': id }
+    );
+    const updated = db.single_async('SELECT * FROM `pieces` WHERE `id` = ?', [id]);
+    assert.equal(updated.piece, 'door');
+    assert.equal(updated.owner_char, 2);
+    assert.strictEqual(updated.code, null);
+    assert.equal(updated.data, '{"tier":1}');
+    assert.strictEqual(updated.faction_id, null);
+
+    // Leading and trailing nil holes
+    const leadId = db.insert_async(
+        'INSERT INTO `pieces` (`piece`, `faction_id`, `owner_char`, `x`, `y`, `z`, `code`, `data`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        { '1': 'box', '3': 7, '4': 1.0, '5': 2.0, '6': 3.0 }
+    );
+    const leadRow = db.single_async('SELECT * FROM `pieces` WHERE `id` = ?', [leadId]);
+    assert.strictEqual(leadRow.faction_id, null);
+    assert.equal(leadRow.owner_char, 7);
+    assert.strictEqual(leadRow.code, null);
+    assert.strictEqual(leadRow.data, null);
+
+    // Leading nil via bindParams helper directly
+    db.query_async('CREATE TABLE IF NOT EXISTS `lead_t` (`a` TEXT NULL, `b` TEXT NULL, `c` TEXT NULL)');
+    db.insert_async('INSERT INTO `lead_t` (`a`, `b`, `c`) VALUES (?, ?, ?)', { '2': 'val2', '3': 'val3' });
+    const lr = db.single_async('SELECT * FROM `lead_t` LIMIT 1');
+    assert.strictEqual(lr.a, null);
+    assert.equal(lr.b, 'val2');
+    assert.equal(lr.c, 'val3');
+
+    // bs_inventory_items durability = nil must NOT shift JSON metadata into durability
+    db.query_async('CREATE TABLE IF NOT EXISTS `inv_t` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `item` TEXT, `durability` REAL NULL, `metadata` TEXT NULL)');
+    const invRowId = db.insert_async(
+        'INSERT INTO `inv_t` (`item`, `durability`, `metadata`) VALUES (?, ?, ?)',
+        { '1': 'pump_shotgun', '3': '{"serial":"TEST"}' }
+    );
+    const invRow = db.single_async('SELECT * FROM `inv_t` WHERE `id` = ?', [invRowId]);
+    assert.strictEqual(invRow.durability, null);
+    assert.equal(invRow.metadata, '{"serial":"TEST"}');
+
+    db.close();
+});
