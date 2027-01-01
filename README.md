@@ -48,6 +48,13 @@ ensure oxmysql
 node --test tests/*.test.mjs
 ```
 
+## Changelog — v0.3.0
+- Added `information_schema.{TABLES,COLUMNS,STATISTICS,TRIGGERS}` emulation backed by `sqlite_master` and SQLite `pragma_*` table-valued functions (unblocks `TESchema`, `VehicleDb`, and `te_bridge` introspection).
+- Added compatibility UDFs: `DATABASE()`, `JSON_UNQUOTE()`, `UTC_TIMESTAMP()`, `CONCAT()`, `LEFT()`, and `REGEXP()`.
+- Added `TIMESTAMPDIFF(YEAR, ...)`, `JSON_SET(...)` lowering, MySQL double-quoted literal normalization (`""`, `"/"`), simple `UPDATE t1 a JOIN t2 b ON ... SET ...` rewriting, and `DELETE ... ORDER BY ... LIMIT ...` rewriting.
+- Fixed `applySchemaSql` to run `translateSql` on all DDL/DML statements (not only `ALTER TABLE`), fixed `translateSql` to strip leading SQL comments before verb dispatch, added inline `PRIMARY KEY` handling alongside `AUTO_INCREMENT`, and added multi-action comma-separated `ALTER TABLE` support.
+- Expanded automated test suite to **18/18 PASS**.
+
 ## Changelog — v0.2.0
 - Removed `server_only 'yes'` from `fxmanifest.lua` (matching `overextended/oxmysql`) so client-bearing resources declaring `dependency 'oxmysql'` resolve cleanly without shipping client code or DB files.
 - Fixed sparse 1-indexed Lua `nil` parameter hole preservation in `server/binder.js` (`normalizeParams`), preventing silent column shifts on queries with optional `nil` values (such as `bs_build_pieces` placement `CHECK constraint failed: owner_char`, `bs_inventory_items` durability/metadata, and `bs_guard_log`).

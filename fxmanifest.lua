@@ -8,7 +8,7 @@ node_version '22'
 name 'fsx_oxmysql_sqlite'
 author 'FSX Community Bridge'
 description 'Drop-in oxmysql-compatible SQLite driver with deterministic MySQL-to-SQLite dialect translation (zero MySQL server required)'
-version '0.2.0'
+version '0.3.0'
 
 -- Impersonates oxmysql so resources declaring dependency 'oxmysql' and calling
 -- exports.oxmysql:* or @oxmysql/lib/MySQL.lua run unchanged on SQLite.
